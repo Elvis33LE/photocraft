@@ -177,8 +177,8 @@ jobs:
           CC_x86_64_pc_windows_msvc: clang-cl
           CXX_x86_64_pc_windows_msvc: clang-cl
           AR_x86_64_pc_windows_msvc: llvm-lib
-          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
-          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
         run: |
@@ -238,8 +238,8 @@ jobs:
           CC_x86_64_pc_windows_msvc: clang-cl
           CXX_x86_64_pc_windows_msvc: clang-cl
           AR_x86_64_pc_windows_msvc: llvm-lib
-          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
-          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
         run: |
@@ -436,8 +436,8 @@ jobs:
           CC_x86_64_pc_windows_msvc: clang-cl
           CXX_x86_64_pc_windows_msvc: clang-cl
           AR_x86_64_pc_windows_msvc: llvm-lib
-          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
-          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
         run: |
