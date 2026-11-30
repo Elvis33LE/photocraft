@@ -1,0 +1,563 @@
+name: "PoC: Windows CI Optimization Benchmark"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - poc/windows-ci-bench
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  PHOTOCRAFT_NO_PRINT: "1"
+  LPDEST: photocraft-no-such-printer
+  CRAFT_FONTS_REF: cc9269cd8d8258785dac603fba3122e5d2556795
+  CRAFT_FONTS_REQUIRED: "1"
+
+jobs:
+  # ============================================================================
+  # SUITE A: WINDOWS CLIPPY (windows / lint) — Baseline vs. Individual vs. Combined
+  # ============================================================================
+
+  a1-clippy-baseline-win:
+    name: "A1: Clippy Baseline (windows-latest)"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: D:\t
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+    steps:
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Setup Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component clippy
+          rustup default 1.100.0
+          rustc --version
+      - name: Check Defender status (baseline, untouched)
+        shell: pwsh
+        run: |
+          try {
+            $st = Get-MpComputerStatus
+            Write-Host "RealTimeProtectionEnabled=$($st.RealTimeProtectionEnabled)"
+          } catch {
+            Write-Host "Defender status unavailable: $_"
+          }
+      - name: Run Clippy (cold)
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo clippy --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --all-targets --keep-going -- -D warnings
+          t1=$(date +%s)
+          dur=$((t1 - t0))
+          echo "CLIPPY_SECONDS=$dur" | tee -a "$GITHUB_ENV"
+          echo "### A1: Clippy Baseline (windows-latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cold clippy: **${dur}s** ($((dur/60))m $((dur%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"A1: Clippy Baseline (windows-latest)","runner":"windows-latest","cold_s":%d}\n' "$dur" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-a1
+          path: result.json
+          retention-days: 1
+
+  a2-clippy-defender-win:
+    name: "A2: Clippy + Defender Exclusion (windows-latest)"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: D:\t
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+    steps:
+      - name: Apply gate-setup Windows Defender exclusions
+        shell: pwsh
+        run: |
+          $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          try {
+            $before = (Get-MpComputerStatus).RealTimeProtectionEnabled
+            Write-Host "Before: RealTimeProtectionEnabled=$before"
+            $paths = @("D:\t", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:RUNNER_TEMP", "$env:GITHUB_WORKSPACE")
+            Add-MpPreference -ExclusionPath $paths
+            Add-MpPreference -ExclusionProcess @("rustc.exe", "cargo.exe", "rust-lld.exe", "lld-link.exe", "cargo-nextest.exe", "clippy-driver.exe")
+            Write-Host "Exclusions added: $((Get-MpPreference).ExclusionPath -join ', ')"
+          } catch {
+            Write-Host "::warning::Add-MpPreference failed: $_"
+          }
+          $t1 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          Write-Host "Defender exclusion setup took $($t1 - $t0)s"
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Setup Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component clippy
+          rustup default 1.100.0
+          rustc --version
+      - name: Run Clippy (cold, with Defender exclusion)
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo clippy --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --all-targets --keep-going -- -D warnings
+          t1=$(date +%s)
+          dur=$((t1 - t0))
+          echo "### A2: Clippy + Defender Exclusion (windows-latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cold clippy: **${dur}s** ($((dur/60))m $((dur%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"A2: Clippy + Defender Exclusion (windows-latest)","runner":"windows-latest","cold_s":%d}\n' "$dur" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-a2
+          path: result.json
+          retention-days: 1
+
+  a3-clippy-cross-linux:
+    name: "A3: Windows Cross-Clippy on Linux (ubuntu-24.04)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Install clang/lld/cmake/nasm & xwin
+        run: |
+          t0=$(date +%s)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm cmake nasm ninja-build
+          t1=$(date +%s)
+          echo "APT_SECONDS=$((t1 - t0))" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: xwin
+      - name: Splat Windows SDK via xwin
+        run: |
+          t0=$(date +%s)
+          xwin --accept-license splat --output /tmp/xwin
+          t1=$(date +%s)
+          echo "XWIN_SECONDS=$((t1 - t0))" >> "$GITHUB_ENV"
+      - name: Setup Rust + Windows MSVC target
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component clippy --target x86_64-pc-windows-msvc
+          rustup default 1.100.0
+          rustc --version
+      - name: Run Windows Cross-Clippy on Linux (cold)
+        env:
+          CC_x86_64_pc_windows_msvc: clang-cl
+          CXX_x86_64_pc_windows_msvc: clang-cl
+          AR_x86_64_pc_windows_msvc: llvm-lib
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
+        run: |
+          t0=$(date +%s)
+          cargo clippy --target x86_64-pc-windows-msvc --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --all-targets --keep-going -- -D warnings
+          t1=$(date +%s)
+          dur=$((t1 - t0))
+          echo "### A3: Windows Cross-Clippy on Linux (ubuntu-24.04)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- xwin splat: **${XWIN_SECONDS}s**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cold Windows clippy on Linux: **${dur}s** ($((dur/60))m $((dur%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"A3: Cross-Clippy on Linux (ubuntu-24.04)","runner":"ubuntu-24.04","xwin_s":%d,"cold_s":%d}\n' "$XWIN_SECONDS" "$dur" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-a3
+          path: result.json
+          retention-days: 1
+
+  a4-clippy-cross-linux-sccache:
+    name: "A4: Combined Cross-Clippy + sccache (ubuntu-24.04)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Install clang/lld/cmake/nasm
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm cmake nasm ninja-build
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: xwin,sccache
+      - name: Splat Windows SDK via xwin
+        run: xwin --accept-license splat --output /tmp/xwin
+      - name: Setup Rust + Windows MSVC target
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component clippy --target x86_64-pc-windows-msvc
+          rustup default 1.100.0
+      - name: Run Cross-Clippy Cold (populates sccache) + Warm (clean target/)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_DIR: /tmp/sccache-local
+          SCCACHE_CACHE_SIZE: 10G
+          CC_x86_64_pc_windows_msvc: clang-cl
+          CXX_x86_64_pc_windows_msvc: clang-cl
+          AR_x86_64_pc_windows_msvc: llvm-lib
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
+        run: |
+          mkdir -p /tmp/sccache-local
+          sccache --zero-stats
+          t0=$(date +%s)
+          cargo clippy --target x86_64-pc-windows-msvc --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --all-targets --keep-going -- -D warnings
+          t1=$(date +%s)
+          cold=$((t1 - t0))
+          echo "=== Cold sccache stats ==="
+          sccache --show-stats
+
+          # Wipe target/ completely to simulate a fresh CI runner with warm cluster sccache
+          rm -rf target
+          sccache --zero-stats
+          t2=$(date +%s)
+          cargo clippy --target x86_64-pc-windows-msvc --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --all-targets --keep-going -- -D warnings
+          t3=$(date +%s)
+          warm=$((t3 - t2))
+          echo "=== Warm sccache stats ==="
+          sccache --show-stats
+          echo "### A4: Combined Cross-Clippy + sccache (ubuntu-24.04)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cold clippy (populating sccache): **${cold}s** ($((cold/60))m $((cold%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Warm sccache clippy (clean target/): **${warm}s** ($((warm/60))m $((warm%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"A4: Cross-Clippy + sccache (ubuntu-24.04)","runner":"ubuntu-24.04","cold_s":%d,"warm_s":%d}\n' "$cold" "$warm" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-a4
+          path: result.json
+          retention-days: 1
+
+  # ============================================================================
+  # SUITE B: WINDOWS TEST BUILD & RUN — Baseline vs. Defender vs. cargo-xwin vs. Combined
+  # ============================================================================
+
+  b1-build-baseline-win:
+    name: "B1: Build + Test Baseline (windows-latest)"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: D:\t
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+    steps:
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Setup Rust & nextest
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Build full Windows nextest archive (cold, baseline)
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo nextest archive --profile ci --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --lib --bins --tests --archive-file "$RUNNER_TEMP/win-baseline.tar.zst"
+          t1=$(date +%s)
+          build_s=$((t1 - t0))
+          echo "BUILD_S=$build_s" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/win-baseline.tar.zst"
+      - name: Run 3,166 tests (photocraft-engine-core) without Defender exclusion
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/win-baseline.tar.zst" --workspace-remap . -E 'package(photocraft-engine-core)'
+          t1=$(date +%s)
+          test_s=$((t1 - t0))
+          echo "### B1: Build + Test Baseline (windows-latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Full Windows archive build (cold): **${BUILD_S}s** ($((BUILD_S/60))m $((BUILD_S%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Run photocraft-engine-core (3,166 tests): **${test_s}s** ($((test_s/60))m $((test_s%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"B1: Build+Test Baseline (windows-latest)","runner":"windows-latest","build_s":%d,"test_s":%d}\n' "$BUILD_S" "$test_s" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-b1
+          path: result.json
+          retention-days: 1
+
+  b2-build-defender-win:
+    name: "B2: Build + Test + Defender Exclusion (windows-latest)"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: D:\t
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+    steps:
+      - name: Apply gate-setup Windows Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            $paths = @("D:\t", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:RUNNER_TEMP", "$env:GITHUB_WORKSPACE")
+            Add-MpPreference -ExclusionPath $paths
+            Add-MpPreference -ExclusionProcess @("rustc.exe", "cargo.exe", "rust-lld.exe", "lld-link.exe", "cargo-nextest.exe")
+            Write-Host "Defender exclusions applied."
+          } catch {
+            Write-Host "::warning::Add-MpPreference failed: $_"
+          }
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Setup Rust & nextest
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Build full Windows nextest archive (cold, with Defender exclusion)
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo nextest archive --profile ci --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --lib --bins --tests --archive-file "$RUNNER_TEMP/win-defender.tar.zst"
+          t1=$(date +%s)
+          build_s=$((t1 - t0))
+          echo "BUILD_S=$build_s" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/win-defender.tar.zst"
+      - name: Run 3,166 tests (photocraft-engine-core) WITH Defender exclusion
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/win-defender.tar.zst" --workspace-remap . -E 'package(photocraft-engine-core)'
+          t1=$(date +%s)
+          test_s=$((t1 - t0))
+          echo "### B2: Build + Test + Defender Exclusion (windows-latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Full Windows archive build (cold): **${BUILD_S}s** ($((BUILD_S/60))m $((BUILD_S%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Run photocraft-engine-core (3,166 tests): **${test_s}s** ($((test_s/60))m $((test_s%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"B2: Build+Test + Defender Excl (windows-latest)","runner":"windows-latest","build_s":%d,"test_s":%d}\n' "$BUILD_S" "$test_s" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-b2
+          path: result.json
+          retention-days: 1
+
+  b3-xwin-build-linux:
+    name: "B3: Cross-Compile Windows Archive on Linux (xwin + sccache)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.CRAFT_FONTS_REF }}
+      - name: Export CRAFT_FONTS_DIR
+        shell: bash
+        run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Install clang/lld/cmake/nasm
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm cmake nasm ninja-build
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: xwin,sccache,cargo-nextest@0.9.150
+      - name: Splat Windows SDK via xwin
+        run: |
+          t0=$(date +%s)
+          xwin --accept-license splat --output /tmp/xwin
+          t1=$(date +%s)
+          echo "XWIN_S=$((t1 - t0))" >> "$GITHUB_ENV"
+      - name: Setup Rust + Windows MSVC target
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --target x86_64-pc-windows-msvc
+          rustup default 1.100.0
+      - name: Cross-compile full Windows nextest archive on Linux (cold + warm sccache)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_DIR: /tmp/sccache-local
+          SCCACHE_CACHE_SIZE: 12G
+          CC_x86_64_pc_windows_msvc: clang-cl
+          CXX_x86_64_pc_windows_msvc: clang-cl
+          AR_x86_64_pc_windows_msvc: llvm-lib
+          CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
+        run: |
+          mkdir -p /tmp/sccache-local
+          sccache --zero-stats
+          t0=$(date +%s)
+          cargo nextest archive --profile ci --target x86_64-pc-windows-msvc --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --lib --bins --tests --archive-file "$RUNNER_TEMP/xwin-full.tar.zst"
+          t1=$(date +%s)
+          cold_s=$((t1 - t0))
+          echo "=== Cold sccache stats ==="
+          sccache --show-stats
+          ls -lh "$RUNNER_TEMP/xwin-full.tar.zst"
+
+          # Also produce a small archive of photocraft-engine-core for B4 execution proof
+          cargo nextest archive --profile ci --target x86_64-pc-windows-msvc -p photocraft-engine-core --locked --lib --tests --archive-file "$RUNNER_TEMP/xwin-engine-core.tar.zst"
+          ls -lh "$RUNNER_TEMP/xwin-engine-core.tar.zst"
+
+          # Free full archive & wipe target/ before warm sccache rebuild
+          rm -rf target "$RUNNER_TEMP/xwin-full.tar.zst"
+          sccache --zero-stats
+          t2=$(date +%s)
+          cargo nextest archive --profile ci --target x86_64-pc-windows-msvc --workspace --exclude photocraft-web --exclude photocraft-web-boot --locked --features heif --lib --bins --tests --archive-file "$RUNNER_TEMP/xwin-full-warm.tar.zst"
+          t3=$(date +%s)
+          warm_s=$((t3 - t2))
+          rm -f "$RUNNER_TEMP/xwin-full-warm.tar.zst"
+          echo "=== Warm sccache stats ==="
+          sccache --show-stats
+
+          echo "### B3: Cross-Compile Windows Archive on Linux (xwin + sccache)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- xwin splat: **${XWIN_S}s**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Full Windows archive build on Linux (cold): **${cold_s}s** ($((cold_s/60))m $((cold_s%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Full Windows archive build on Linux (warm sccache, clean target/): **${warm_s}s** ($((warm_s/60))m $((warm_s%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"B3: xwin Cross-Build (ubuntu-24.04)","runner":"ubuntu-24.04","xwin_s":%d,"build_s":%d,"warm_s":%d}\n' "$XWIN_S" "$cold_s" "$warm_s" > result.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: xwin-engine-core-archive
+          path: ${{ runner.temp }}/xwin-engine-core.tar.zst
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-b3
+          path: result.json
+          retention-days: 1
+
+  b4-combined-xwin-run-win:
+    name: "B4: Combined — Execute Linux-Built .exe Archive on Windows (+ Defender Excl)"
+    needs: b3-xwin-build-linux
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Apply gate-setup Windows Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            $paths = @("$env:RUNNER_TEMP", "$env:GITHUB_WORKSPACE")
+            Add-MpPreference -ExclusionPath $paths
+            Add-MpPreference -ExclusionProcess @("cargo-nextest.exe")
+            Write-Host "Defender exclusions applied."
+          } catch {
+            Write-Host "::warning::Add-MpPreference failed: $_"
+          }
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - uses: actions/download-artifact@v4
+        with:
+          name: xwin-engine-core-archive
+          path: ${{ runner.temp }}
+      - name: Execute Linux cross-compiled Windows .exe tests on windows-latest
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/xwin-engine-core.tar.zst" --workspace-remap . -E 'package(photocraft-engine-core)'
+          t1=$(date +%s)
+          test_s=$((t1 - t0))
+          echo "### B4: Combined (Linux xwin build + Windows execution with Defender excl)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Windows runner time (test execution ONLY, 0s Windows compile!): **${test_s}s** ($((test_s/60))m $((test_s%60))s)" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"job":"B4: Combined xwin+Defender (run on win)","runner":"windows-latest","build_s":0,"test_s":%d}\n' "$test_s" > result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-b4
+          path: result.json
+          retention-days: 1
+
+  summary:
+    name: "Benchmark Summary"
+    needs:
+      - a1-clippy-baseline-win
+      - a2-clippy-defender-win
+      - a3-clippy-cross-linux
+      - a4-clippy-cross-linux-sccache
+      - b1-build-baseline-win
+      - b2-build-defender-win
+      - b3-xwin-build-linux
+      - b4-combined-xwin-run-win
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: results
+      - name: Render comparison table
+        run: |
+          python3 - <<'PY'
+          import glob, json, os
+
+          rows = []
+          for p in sorted(glob.glob('results/*/result.json')):
+              with open(p) as f:
+                  rows.append(json.load(f))
+
+          def fmt(s):
+              if s is None: return "-"
+              return f"{s}s ({s//60}m {s%60:02d}s)"
+
+          out = ["## PoC Windows CI Optimization Benchmark Results", ""]
+          out.append("| Job | Runner | Cold / Build | Warm sccache | Test Run (3,166 tests) |")
+          out.append("|---|---|---:|---:|---:|")
+          for r in rows:
+              cold = r.get("cold_s", r.get("build_s"))
+              warm = r.get("warm_s")
+              test = r.get("test_s")
+              out.append(f"| {r['job']} | `{r['runner']}` | {fmt(cold)} | {fmt(warm)} | {fmt(test)} |")
+
+          text = "\n".join(out) + "\n"
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(text)
+          PY
